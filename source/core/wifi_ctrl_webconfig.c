@@ -2533,10 +2533,24 @@ int webconfig_hal_radio_apply(wifi_ctrl_t *ctrl, webconfig_subdoc_decoded_data_t
                 return RETURN_ERR;
             }
 
+            wifi_util_error_print(WIFI_MGR,
+                "%s:%d: DGG webcfg_apply_out idx=%d enable=%d band=%d country=%d channel=%d "
+                "chwidth=%d opclass=%d auto=%d dfs=%d dfs_boot=%d eco=%d txpwr=%d\n",
+                __func__, __LINE__, mgr_radio_data->vaps.radio_index,
+                radio_data->oper.enable, radio_data->oper.band, radio_data->oper.countryCode,
+                radio_data->oper.channel, radio_data->oper.channelWidth,
+                radio_data->oper.operatingClass, radio_data->oper.autoChannelEnabled,
+                radio_data->oper.DfsEnabled, radio_data->oper.DfsEnabledBootup,
+                radio_data->oper.EcoPowerDown, radio_data->oper.transmitPower);
+
             ret = wifi_hal_setRadioOperatingParameters(mgr_radio_data->vaps.radio_index, &radio_data->oper);
 
             if (ret != RETURN_OK) {
-                wifi_util_error_print(WIFI_MGR, "%s:%d: failed to apply\n", __func__, __LINE__);
+                wifi_util_error_print(WIFI_MGR,
+                    "%s:%d: DGG failed to apply idx=%d ret=%d channel=%d chwidth=%d opclass=%d\n",
+                    __func__, __LINE__, mgr_radio_data->vaps.radio_index, ret,
+                    radio_data->oper.channel, radio_data->oper.channelWidth,
+                    radio_data->oper.operatingClass);
                 ctrl->webconfig_state |= ctrl_webconfig_state_radio_cfg_rsp_pending;
                 return RETURN_ERR;
             }

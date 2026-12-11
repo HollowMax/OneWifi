@@ -39,6 +39,8 @@
 #define OW_CONF_BARRIER_TIMEOUT_MSEC (60 * 1000)
 #define SSID_MAX_LEN (64)
 #define KEY_MAX_LEN (256)
+#define CHANNEL_CHANGE_RESET_TIMEOUT_MS (5000)
+#define CHANNEL_CHANGE_RESET_REPETITIONS (1)
 bool is_sta_set = false;
 struct ow_conf_vif_config_cb_arg
 {
@@ -3239,6 +3241,55 @@ void radio_param_config_changed_event_logging(wifi_radio_operationParam_t *old ,
     }
 }
 
+static wifi_radio_operationParam_t g_pending_radio_oper[MAX_NUM_RADIOS];
+static bool g_pending_radio_oper_valid[MAX_NUM_RADIOS] = { false };
+
+static bool should_debounce_radio_apply(wifi_mgr_t *mgr, unsigned int radio_index,
+    wifi_radio_operationParam_t *new_oper)
+{
+    bool channel_change_in_progress = false;
+    bool is_duplicate = false;
+
+    if (radio_index >= MAX_NUM_RADIOS || mgr == NULL || new_oper == NULL) {
+        return false;
+    }
+
+    pthread_mutex_lock(&mgr->data_cache_lock);
+    channel_change_in_progress = mgr->channel_change_in_progress[radio_index];
+    if (channel_change_in_progress && g_pending_radio_oper_valid[radio_index] &&
+        memcmp(&g_pending_radio_oper[radio_index], new_oper,
+            sizeof(wifi_radio_operationParam_t)) == 0) {
+        is_duplicate = true;
+    }
+    pthread_mutex_unlock(&mgr->data_cache_lock);
+
+    return is_duplicate;
+}
+
+static void mark_pending_radio_apply(wifi_mgr_t *mgr, unsigned int radio_index,
+    wifi_radio_operationParam_t *new_oper)
+{
+    if (radio_index >= MAX_NUM_RADIOS || mgr == NULL || new_oper == NULL) {
+        return;
+    }
+
+    pthread_mutex_lock(&mgr->data_cache_lock);
+    memcpy(&g_pending_radio_oper[radio_index], new_oper, sizeof(wifi_radio_operationParam_t));
+    g_pending_radio_oper_valid[radio_index] = true;
+    pthread_mutex_unlock(&mgr->data_cache_lock);
+}
+
+static void clear_pending_radio_apply(wifi_mgr_t *mgr, unsigned int radio_index)
+{
+    if (radio_index >= MAX_NUM_RADIOS || mgr == NULL) {
+        return;
+    }
+
+    pthread_mutex_lock(&mgr->data_cache_lock);
+    g_pending_radio_oper_valid[radio_index] = false;
+    pthread_mutex_unlock(&mgr->data_cache_lock);
+}
+
 static int check_and_reset_channel_change(void *arg)
 {
     int radio_index = (int)(intptr_t)arg;
@@ -3255,6 +3306,9 @@ static int check_and_reset_channel_change(void *arg)
     channel_change_in_progress = mgr->channel_change_in_progress[radio_index];
     if (channel_change_in_progress == true) {
         mgr->channel_change_in_progress[radio_index] = false;
+        if (radio_index >= 0 && radio_index < MAX_NUM_RADIOS) {
+            g_pending_radio_oper_valid[radio_index] = false;
+        }
     }
     pthread_mutex_unlock(&mgr->data_cache_lock);
 
@@ -3441,7 +3495,8 @@ int webconfig_hal_radio_apply(wifi_ctrl_t *ctrl, webconfig_subdoc_decoded_data_t
             wifi_util_dbg_print(WIFI_MGR, "%s:%d: channel_mismatch[%d] set to true\n", __func__,
                 __LINE__, radio_data->vaps.radio_index);
             scheduler_add_timer_task(ctrl->sched, false, NULL, check_and_reset_channel_change,
-                (void *)(intptr_t)radio_data->vaps.radio_index, 5000, 1, false);
+                (void *)(intptr_t)radio_data->vaps.radio_index,
+                CHANNEL_CHANGE_RESET_TIMEOUT_MS, CHANNEL_CHANGE_RESET_REPETITIONS, false);
         }
 
         if (is_radio_band_5G(radio_data->oper.band) && is_radio_feat_config_changed(mgr_radio_data, radio_data))
@@ -3508,10 +3563,24 @@ int webconfig_hal_radio_apply(wifi_ctrl_t *ctrl, webconfig_subdoc_decoded_data_t
                 return RETURN_ERR;
             }
 
+
+            if (should_debounce_radio_apply(mgr, mgr_radio_data->vaps.radio_index,
+                    &radio_data->oper)) {
+                wifi_util_info_print(WIFI_MGR,
+                    "%s:%d: Debounce duplicate apply idx=%d channel=%d chwidth=%d opclass=%d (channel_change_in_progress=1)\n",
+                    __func__, __LINE__, mgr_radio_data->vaps.radio_index,
+                    radio_data->oper.channel, radio_data->oper.channelWidth,
+                    radio_data->oper.operatingClass);
+                continue;
+            }
+
+            mark_pending_radio_apply(mgr, mgr_radio_data->vaps.radio_index, &radio_data->oper);
+
             ret = wifi_hal_setRadioOperatingParameters(mgr_radio_data->vaps.radio_index, &radio_data->oper);
 
             if (ret != RETURN_OK) {
                 wifi_util_error_print(WIFI_MGR, "%s:%d: failed to apply\n", __func__, __LINE__);
+                clear_pending_radio_apply(mgr, mgr_radio_data->vaps.radio_index);
                 ctrl->webconfig_state |= ctrl_webconfig_state_radio_cfg_rsp_pending;
                 return RETURN_ERR;
             }
@@ -3643,6 +3712,17 @@ int webconfig_hal_single_radio_apply(wifi_ctrl_t *ctrl, webconfig_subdoc_decoded
     }
 
     if ((is_radio_param_config_changed(&mgr_radio_data->oper, &radio_data->oper) == true)) {
+        if (IS_CHANGED(radio_data->oper.channel, mgr_radio_data->oper.channel)) {
+            pthread_mutex_lock(&mgr->data_cache_lock);
+            mgr->channel_change_in_progress[radio_data->vaps.radio_index] = true;
+            pthread_mutex_unlock(&mgr->data_cache_lock);
+            wifi_util_dbg_print(WIFI_MGR, "%s:%d: channel_mismatch[%d] set to true\n", __func__,
+                __LINE__, radio_data->vaps.radio_index);
+            scheduler_add_timer_task(ctrl->sched, false, NULL, check_and_reset_channel_change,
+                (void *)(intptr_t)radio_data->vaps.radio_index,
+                CHANNEL_CHANGE_RESET_TIMEOUT_MS, CHANNEL_CHANGE_RESET_REPETITIONS, false);
+        }
+
         // radio data changed apply
         is_changed = 1;
 #if defined(CONFIG_IEEE80211BE)
@@ -3711,10 +3791,22 @@ int webconfig_hal_single_radio_apply(wifi_ctrl_t *ctrl, webconfig_subdoc_decoded
             return RETURN_ERR;
         }
 
+        if (should_debounce_radio_apply(mgr, mgr_radio_data->vaps.radio_index,
+                &radio_data->oper)) {
+            wifi_util_info_print(WIFI_MGR,
+                "%s:%d: Debounce duplicate apply idx=%d channel=%d chwidth=%d opclass=%d (channel_change_in_progress=1)\n",
+                __func__, __LINE__, mgr_radio_data->vaps.radio_index, radio_data->oper.channel,
+                radio_data->oper.channelWidth, radio_data->oper.operatingClass);
+            return RETURN_OK;
+        }
+
+        mark_pending_radio_apply(mgr, mgr_radio_data->vaps.radio_index, &radio_data->oper);
+
         ret = wifi_hal_setRadioOperatingParameters(mgr_radio_data->vaps.radio_index,
             &radio_data->oper);
 
         if (ret != RETURN_OK) {
+            clear_pending_radio_apply(mgr, mgr_radio_data->vaps.radio_index);
             wifi_util_error_print(WIFI_MGR, "%s:%d: failed to apply\n", __func__, __LINE__);
             return RETURN_ERR;
         }

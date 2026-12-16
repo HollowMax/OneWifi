@@ -32,6 +32,8 @@
 #include "wifi_passpoint.h"
 #include "wifi_stubs.h"
 #include "run_qmgr.h"
+
+extern void resched_data_to_ctrl_queue(void);
 #define NEIGHBOR_SCAN_RESULT_INTERVAL 40000 // 40 sec
 #define MAX_VAP_INDEX 24
 #define ANQP_HS2_MIN_LEN 6
@@ -3983,6 +3985,13 @@ void process_channel_change_event(wifi_channel_change_event_t *ch_chg, bool is_n
     g_wifidb->ctrl.webconfig_state |= ctrl_webconfig_state_radio_cfg_rsp_pending;
     start_wifi_sched_timer(ch_chg->radioIndex, ctrl, wifi_radio_sched);
     update_wifi_radio_config(ch_chg->radioIndex, radio_params, radio_feat);
+
+    if (ch_chg->sub_event == WIFI_EVENT_RADAR_CAC_FINISHED ||
+        ch_chg->sub_event == WIFI_EVENT_RADAR_CAC_ABORTED ||
+        ch_chg->sub_event == WIFI_EVENT_RADAR_DETECTED) {
+        /* CAC is over: apply radio configs deferred while CAC was running */
+        resched_data_to_ctrl_queue();
+    }
 
 cleanup:
     if (temp_radio_params != NULL) {

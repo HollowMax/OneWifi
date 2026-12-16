@@ -2817,6 +2817,43 @@ int webconfig_hal_single_radio_apply(wifi_ctrl_t *ctrl, webconfig_subdoc_decoded
     return RETURN_OK;
 }
 
+/* The kernel rejects a CSA (-EINVAL) on an AP that is not beaconing yet, which is
+ * the case while CAC is running. Detect a radio channel change requested while the
+ * radio is in CAC so that it can be deferred until CAC ends.
+ */
+static bool is_radio_channel_change_during_cac(webconfig_subdoc_decoded_data_t *data)
+{
+    wifi_mgr_t *mgr = get_wifimgr_obj();
+    unsigned int i, j, k;
+
+    for (i = 0; i < getNumberRadios(); i++) {
+        rdk_wifi_radio_t *new_radio = &data->radios[i];
+
+        for (j = 0; j < getNumberRadios(); j++) {
+            rdk_wifi_radio_t *cur_radio = &mgr->radio_config[j];
+
+            if (cur_radio->vaps.radio_index != new_radio->vaps.radio_index) {
+                continue;
+            }
+            if (new_radio->oper.channel == cur_radio->oper.channel) {
+                break;
+            }
+            for (k = 0; k < sizeof(cur_radio->oper.channel_map) /
+                     sizeof(cur_radio->oper.channel_map[0]); k++) {
+                if (cur_radio->oper.channel_map[k].ch_state == CHAN_STATE_DFS_CAC_START) {
+                    wifi_util_info_print(WIFI_CTRL,
+                        "%s:%d: radio %u is in CAC, defer channel change %u -> %u\n", __func__,
+                        __LINE__, new_radio->vaps.radio_index, cur_radio->oper.channel,
+                        new_radio->oper.channel);
+                    return true;
+                }
+            }
+            break;
+        }
+    }
+    return false;
+}
+
 int push_data_to_apply_pending_queue(webconfig_subdoc_data_t *data)
 {
     wifi_ctrl_t *ctrl = (wifi_ctrl_t *)get_wifictrl_obj();
@@ -2893,7 +2930,8 @@ webconfig_error_t webconfig_ctrl_apply(webconfig_subdoc_t *doc, webconfig_subdoc
                     ret = webconfig_bus_apply(ctrl, &data->u.encoded);
                 }
             } else {
-                if (check_wifi_csa_sched_timeout_active_status(ctrl) == true) {
+                if ((check_wifi_csa_sched_timeout_active_status(ctrl) == true) ||
+                    (is_radio_channel_change_during_cac(&data->u.decoded) == true)) {
                     if (push_data_to_apply_pending_queue(data) != RETURN_OK) {
                         return webconfig_error_apply;
                     }

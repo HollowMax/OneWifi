@@ -262,6 +262,7 @@ int init_wifimgr()
     
     // channel change flag initialized as false
     memset(g_wifi_mgr.channel_change_in_progress, 0, sizeof(g_wifi_mgr.channel_change_in_progress));
+    memset(g_wifi_mgr.cac_in_progress, 0, sizeof(g_wifi_mgr.cac_in_progress));
 
     if(wifi_hal_pre_init() != RETURN_OK) {
         wifi_util_error_print(WIFI_MGR,"%s wifi hal pre_init failed\n", __func__);

@@ -3812,6 +3812,19 @@ void process_channel_change_event(wifi_channel_change_event_t *ch_chg, bool is_n
             goto cleanup;
         }
 
+        if (ch_chg->radioIndex >= 0 && ch_chg->radioIndex < (int)getNumberRadios()) {
+            wifi_mgr_t *cac_mgr = get_wifimgr_obj();
+            pthread_mutex_lock(&cac_mgr->data_cache_lock);
+            if (ch_chg->sub_event == WIFI_EVENT_RADAR_CAC_STARTED) {
+                cac_mgr->cac_in_progress[ch_chg->radioIndex] = true;
+            } else if (ch_chg->sub_event == WIFI_EVENT_RADAR_CAC_FINISHED ||
+                       ch_chg->sub_event == WIFI_EVENT_RADAR_CAC_ABORTED) {
+                cac_mgr->cac_in_progress[ch_chg->radioIndex] = false;
+            }
+            pthread_mutex_unlock(&cac_mgr->data_cache_lock);
+        }
+
+
         if( ((ch_chg->channel >= 36 && ch_chg->channel < 52) && (ch_chg->channelWidth != WIFI_CHANNELBANDWIDTH_160MHZ )) || (ch_chg->channel > 144 && ch_chg->channel <= 165) ) {
             wifi_util_error_print(WIFI_CTRL,"%s: Wrong radar in radio_index:%d chan:%u \n",__FUNCTION__, ch_chg->radioIndex, ch_chg->channel);
             goto cleanup;

@@ -2824,7 +2824,7 @@ int webconfig_hal_single_radio_apply(wifi_ctrl_t *ctrl, webconfig_subdoc_decoded
 static bool is_radio_channel_change_during_cac(webconfig_subdoc_decoded_data_t *data)
 {
     wifi_mgr_t *mgr = get_wifimgr_obj();
-    unsigned int i, j, k;
+    unsigned int i, j;
 
     for (i = 0; i < getNumberRadios(); i++) {
         rdk_wifi_radio_t *new_radio = &data->radios[i];
@@ -2835,17 +2835,19 @@ static bool is_radio_channel_change_during_cac(webconfig_subdoc_decoded_data_t *
             if (cur_radio->vaps.radio_index != new_radio->vaps.radio_index) {
                 continue;
             }
-            if (new_radio->oper.channel == cur_radio->oper.channel) {
-                break;
-            }
-            for (k = 0; k < sizeof(cur_radio->oper.channel_map) /
-                     sizeof(cur_radio->oper.channel_map[0]); k++) {
-                if (cur_radio->oper.channel_map[k].ch_state == CHAN_STATE_DFS_CAC_START) {
-                    wifi_util_info_print(WIFI_CTRL,
-                        "%s:%d: radio %u is in CAC, defer channel change %u -> %u\n", __func__,
-                        __LINE__, new_radio->vaps.radio_index, cur_radio->oper.channel,
-                        new_radio->oper.channel);
-                    return true;
+            if (new_radio->oper.channel != cur_radio->oper.channel) {
+                unsigned int radio_index = new_radio->vaps.radio_index;
+                if (radio_index < getNumberRadios()) {
+                    pthread_mutex_lock(&mgr->data_cache_lock);
+                    bool cac_active = mgr->cac_in_progress[radio_index];
+                    pthread_mutex_unlock(&mgr->data_cache_lock);
+                    if (cac_active) {
+                        wifi_util_info_print(WIFI_CTRL,
+                            "%s:%d: radio %u is in CAC, defer channel change %u -> %u\n", __func__,
+                            __LINE__, radio_index, cur_radio->oper.channel,
+                            new_radio->oper.channel);
+                        return true;
+                    }
                 }
             }
             break;

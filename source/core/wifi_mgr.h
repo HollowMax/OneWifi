@@ -62,6 +62,7 @@ typedef struct {
     wei_rfc_dml_parameters_t        wei_rfc_dml_parameters;
     int                             db_version;
     bool                            channel_change_in_progress[MAX_NUM_RADIOS];
+    bool                            cac_in_progress[MAX_NUM_RADIOS];
 } wifi_mgr_t;
 
 wifi_mgr_t *get_wifimgr_obj();
